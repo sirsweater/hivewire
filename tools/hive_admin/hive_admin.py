@@ -77,6 +77,10 @@ class Store:
 
     def __init__(self, path):
         self.path = path
+        # {node: ts}: nothing a node stored before this is shown, charted, learned from or exported. Set when a node is moved to a different
+        # plant (App.move_node), so the new plant's record starts there. A VIEW over the table: the rows stay (the 30-day raw cleanup and
+        # the summaries still own them), so nothing is lost by a move.
+        self.floors = {}
         with self.db() as c:
             c.executescript("""
             CREATE TABLE IF NOT EXISTS readings(
@@ -99,6 +103,16 @@ class Store:
         c = sqlite3.connect(self.path, timeout=10)
         c.row_factory = sqlite3.Row
         return c
+
+    def floor(self, node):
+        """The time a node's current plant's record starts (0 = since it first reported)."""
+        return int(self.floors.get(int(node), 0) or 0)
+
+    def set_floor(self, node, ts):
+        if ts:
+            self.floors[int(node)] = int(ts)
+        else:
+            self.floors.pop(int(node), None)
 
     def add_readings(self, rows):
         with self.db() as c:
@@ -127,6 +141,7 @@ class Store:
                 "SELECT * FROM events ORDER BY ts DESC LIMIT ?", (limit,))]
 
     def series(self, node, slot, t0, t1):
+        t0 = max(t0, self.floor(node))
         with self.db() as c:
             return [(r[0], r[1]) for r in c.execute(
                 "SELECT ts, value FROM readings WHERE node=? AND slot=? AND ts BETWEEN ? AND ? "
@@ -138,6 +153,7 @@ class Store:
         readings, for calibrating its 100% and 0% ends. A one-off glitch that
         the next report overwrote within a minute doesn't count."""
         out = {}
+        since = max(since, self.floor(node))
         with self.db() as c:
             rows = c.execute(
                 "SELECT ts, value, LEAD(ts) OVER (ORDER BY ts) FROM readings "
@@ -150,13 +166,14 @@ class Store:
         return out
 
     def state_at(self, node, ts):
-        """{slot: value} in force at a moment: the last row at or before it."""
+        """{slot: value} in force at a moment: the last row at or before it (and not before the node's current plant)."""
         with self.db() as c:
             return {r[0]: r[1] for r in c.execute(
-                "SELECT slot, value, MAX(ts) FROM readings WHERE node=? AND ts<=? GROUP BY slot",
-                (node, ts))}
+                "SELECT slot, value, MAX(ts) FROM readings WHERE node=? AND ts<=? AND ts>=? GROUP BY slot",
+                (node, ts, self.floor(node)))}
 
     def rows_since(self, node, since, until):
+        since = max(since, self.floor(node) - 1)            # ts>? below, so a row stamped exactly at the floor counts
         with self.db() as c:
             return [(r[0], r[1], r[2]) for r in c.execute(
                 "SELECT ts, slot, value FROM readings WHERE node=? AND ts>? AND ts<=? "
@@ -191,8 +208,8 @@ class Store:
 
     def last_before(self, node, slot, t):
         with self.db() as c:
-            r = c.execute("SELECT ts, value FROM readings WHERE node=? AND slot=? AND ts<? "
-                          "ORDER BY ts DESC LIMIT 1", (node, slot, t)).fetchone()
+            r = c.execute("SELECT ts, value FROM readings WHERE node=? AND slot=? AND ts<? AND ts>=? "
+                          "ORDER BY ts DESC LIMIT 1", (node, slot, t, self.floor(node))).fetchone()
             return (r[0], r[1]) if r else None
 
     def import_csv(self, path):
@@ -213,6 +230,13 @@ class Store:
 # ---------------------------------------------------------------------------
 # Configuration (node names, calibration, password) -- a JSON file
 # ---------------------------------------------------------------------------
+def restore_floors(cfg, store):
+    """After a restart: every node that was moved to a new plant still starts its record at the move."""
+    for nid, meta in (cfg.data.get("nodes") or {}).items():
+        if meta.get("plant_since"):
+            store.set_floor(int(nid), meta["plant_since"])
+
+
 class Config:
     DEFAULTS = {"password": None, "secret": None, "nodes": {},
                 "poll_seconds": 60, "full_every_seconds": 900, "stale_seconds": 300,
@@ -1456,6 +1480,7 @@ class App:
         os.makedirs(args.data, exist_ok=True)
         self.cfg = Config(os.path.join(args.data, "config.json"))
         self.store = Store(os.path.join(args.data, "hive.db"))
+        restore_floors(self.cfg, self.store)          # nodes moved to a new plant keep their record starting there
         self.chats = {}                  # session hash -> hive_chat.Conversation
         self._silent_cache = (0, {})     # (since, {node: last reading ts}) for silent_nodes
         self.configure_chat()
@@ -1791,6 +1816,23 @@ class App:
         self.store.event("command", "set %d %d %d -> %s" % (nid, slot, value, ack or "no reply"))
         return bool(ack and ack.startswith("ACK"))
 
+    # Settings that belong to the OLD plant and are left alone on a move (changing them is a decision: seed mode and grow stage dose water by themselves).
+    PLANT_SETTINGS = ("grow_stage", "seed_mode", "soil_fc", "band_scale", "notes")
+
+    def move_node(self, nid, plant=None, ts=None):
+        """A node now waters/watches a different plant: its record starts here. Nothing is deleted. Returns what is still set from the old plant."""
+        nid = int(nid)
+        ts = int(ts or now())
+        plant = (plant or "").strip()[:60]
+        old = self.cfg.node(nid).get("plant") or ""
+        self.cfg.set_node(nid, {"plant": plant or None, "plant_since": ts})
+        self.store.set_floor(nid, ts)
+        self.store.event("note", "node %d moved to %s: its record starts here" % (nid, plant or "a different plant"))
+        self.store.event("config", "node %d moved%s%s" % (nid, (" from %s" % old) if old else "", (" to %s" % plant) if plant else ""))
+        meta = self.cfg.node(nid)
+        return {"plant": plant, "since": ts, "was": old,
+                "still_set": [k for k in self.PLANT_SETTINGS if meta.get(k) not in (None, "", {})]}
+
     def node_live(self, nid):
         return nid in ((self.poller.snapshot or {}).get("nodes") or {})
 
@@ -2012,6 +2054,7 @@ class App:
                 nodes.append({"id": nid, "kind": kind, "name": meta.get("name") or "",
                               "error": err,
                               "location": meta.get("location") or "", "age": age,
+                              "plant": meta.get("plant") or "", "plant_since": meta.get("plant_since") or None,
                               "hops": rec["hops"], "slots": rec["slots"],
                               "derived": self.derived(nid, kind, rec["slots"]),
                               "warnings": warnings, "hidden": bool(meta.get("hidden")),
@@ -2043,6 +2086,7 @@ class App:
             out.append({"id": nid, "name": meta.get("name") or "",
                         "kind": meta.get("kind") or meta.get("auto_kind") or "",
                         "location": meta.get("location") or "",
+                        "plant": meta.get("plant") or "", "plant_since": meta.get("plant_since") or None,
                         "last_heard": ts, "age": now() - ts if ts else None})
         return out
 
@@ -2709,6 +2753,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if q.get("slot") and not q["slot"].startswith("d:"):
                 sql += " AND slot=?"; args.append(int(q["slot"]))
             rows = c.execute(sql + " ORDER BY ts", args).fetchall()
+        rows = [r for r in rows if r[0] >= self.app.store.floor(r[1])]      # a moved node's file starts at its move
         lines = ["time,node,node_name,slot,label,value,scaled"]
         names, labels = {}, {}
         for ts, n, s, v in rows:
@@ -2868,6 +2913,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             app.store.event("config", "node %d: %s" % (nid, ", ".join(
                 "%s=%s" % kv for kv in patch.items())))
             return self.send_json({"ok": True})
+        if path == "/api/node/move":
+            # {id, plant?}: this node now watches a different plant. Its charts, summaries, learning and downloads start from now; the old
+            # readings stay in the database (the usual cleanup still applies). Settings that belong to the old plant are reported, not changed.
+            b = self.jbody()
+            if b.get("id") is None:
+                raise ValueError("say which node moved")
+            return self.send_json(dict(app.move_node(int(b["id"]), b.get("plant")), ok=True))
         if path == "/api/chat":
             c = chat_cfg(app)
             if not (c["url"] and c["model"]):

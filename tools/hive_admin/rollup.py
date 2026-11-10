@@ -412,6 +412,9 @@ class Rollup:
 
     # --- reading back --------------------------------------------------------
     def series(self, node, slot, t0, t1, res="hour"):
+        floor = getattr(self.store, "floor", None)          # a node moved to a new plant: its summaries start at the move too
+        if floor:
+            t0 = max(t0, floor(node))
         table = "rollup_day" if res == "day" else "rollup_hour"
         with self.store.db() as c:
             return [tuple(r) for r in c.execute(

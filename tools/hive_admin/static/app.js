@@ -234,8 +234,8 @@ views.node = async (el, id) => {
   el.innerHTML = `
     <div class="head spread"><div>
       <h1>${esc(nodeTitle(n))}</h1>
-      <div class="muted small">#${n.id} · ${esc(n.kind || "unknown type")}${n.location ? " · " + esc(n.location) : ""} · heard ${fmtAge(n.age)}</div>
-    </div><div class="row"><button id="ts-start">Troubleshoot</button><button id="addmark">Add marker</button><a class="btn" href="#/settings">Edit name &amp; calibration</a></div></div>
+      <div class="muted small">#${n.id} · ${esc(n.kind || "unknown type")}${n.location ? " · " + esc(n.location) : ""} · heard ${fmtAge(n.age)}${n.plant ? " · " + esc(n.plant) : ""}${n.plant_since ? " · record starts " + new Date(n.plant_since * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : ""}</div>
+    </div><div class="row"><button id="ts-start">Troubleshoot</button><button id="addmark">Add marker</button><button id="moved" title="This node now watches a different plant: start its record from now">Moved to a new plant</button><a class="btn" href="#/settings">Edit name &amp; calibration</a></div></div>
     ${n.warnings.length ? `<div class="card" style="border-color:var(--warn);margin-bottom:16px" id="node-warn">${n.warnings.map((w) => `<div class="warn-line">⚠ ${esc(w)}</div>`).join("")}</div>` : ""}
     <div class="card stack" id="ts-card" style="margin-bottom:16px" hidden>
       <div class="spread"><h2>Troubleshooting</h2><button id="ts-stop">Stop</button></div>
@@ -525,6 +525,17 @@ views.node = async (el, id) => {
     const text = prompt("What happened? (shows as a line on every chart)", "");
     if (!text) return;
     try { await api("/api/note", { text }); toast("Marker added"); load(); } catch (e) { toast(e.message); }
+  };
+  $("#moved").onclick = async () => {
+    const plant = prompt(`Node ${nid} now watches which plant? (a name, shown beside the node)`, n.plant || "");
+    if (plant === null) return;
+    if (!confirm(`Start node ${nid}'s record from now${plant.trim() ? ` as "${plant.trim()}"` : ""}?\n\nIts charts, summaries, learned watering amounts and downloads begin at this moment. The old readings stay stored (and the usual cleanup still applies); nothing is deleted.`)) return;
+    try {
+      const r = await api("/api/node/move", { id: nid, plant: plant.trim() });
+      const left = (r.still_set || []).map((k) => ({ grow_stage: "grow stage", seed_mode: "seed mode", soil_fc: "pot field capacity", band_scale: "plant band scaling", notes: "notes" }[k] || k));
+      toast(left.length ? `Record restarted. Still set from the old plant: ${left.join(", ")}.` : "Record restarted");
+      await refresh(true);
+    } catch (e) { toast(e.message); }
   };
   const mt = $("#metric-tabs"), rt = $("#range-tabs");
   const drawTabs = () => {
