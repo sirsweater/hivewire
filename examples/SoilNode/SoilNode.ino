@@ -733,7 +733,7 @@ static const HwSlotDef SLOTS[] = {
   { HW_PUMP_SLOT_RUN_S,     HW_U16, HW_DIR_INOUT,     0, 900000, 0, 0,  600, sRunS,      aRunS    },
   { HW_PUMP_SLOT_FLOW,      HW_U16, HW_DIR_INOUT, 60000, 900000, 1, 1, 5000, sFlow,      aFlow    },
   { HW_PUMP_SLOT_MAX_DOSE,  HW_U16, HW_DIR_INOUT, 60000, 900000, 1, 1, 5000, sMaxDose,   aMaxDose },
-  { HW_PUMP_SLOT_MAX_DAY,   HW_U16, HW_DIR_INOUT, 60000, 900000, 1, 1, 20000, sMaxDay,   aMaxDay  },
+  { HW_PUMP_SLOT_MAX_DAY,   HW_U16, HW_DIR_INOUT, 60000, 900000, 1, 1, 65535, sMaxDay,   aMaxDay  },
   { HW_PUMP_SLOT_DAY_ML,    HW_U16, HW_DIR_OUT,    5000, 900000, 1, 0,    0, sDayMl,     nullptr  },
   { HW_PUMP_SLOT_STATE,     HW_U8,  HW_DIR_OUT,    1000, 900000, 1, 0,    0, sPumpState, nullptr  },
   { HW_PUMP_SLOT_RESERVOIR, HW_U8,  HW_DIR_OUT,    5000, 900000, 1, 0,    0, sReservoir, nullptr  },
