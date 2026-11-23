@@ -1482,6 +1482,7 @@ class App:
         self.store = Store(os.path.join(args.data, "hive.db"))
         restore_floors(self.cfg, self.store)          # nodes moved to a new plant keep their record starting there
         self.chats = {}                  # session hash -> hive_chat.Conversation
+        self.assist = {}                 # session hash -> [{"role", "content"}]: the Chat page's "Ask anything" (devbox assistant)
         self._silent_cache = (0, {})     # (since, {node: last reading ts}) for silent_nodes
         self.configure_chat()
         csv_path = os.path.join(args.data, "readings.csv")
@@ -2180,6 +2181,30 @@ def kitchen_items(xs):
     return out[:200]
 
 
+def assistant_call(app, messages):
+    """The Chat page's "Ask anything": the general assistant on the devbox (ollama-proxy /assistant/chat, same host and key as the chat model).
+    It reads a snapshot of outreach and website data there; it can't change anything here or there."""
+    c = chat_cfg(app)
+    m = re.match(r"^(https?://[^/\s]+)", c["url"] or "")
+    if not m:
+        raise RuntimeError("set the Chat page's model server first - Ask anything uses the same machine")
+    headers = {"Content-Type": "application/json"}
+    if c["api_key"]:
+        headers["Authorization"] = "Bearer " + c["api_key"]
+    req = urllib.request.Request(m.group(1) + "/assistant/chat", data=json.dumps({"messages": messages}).encode(), method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.loads(r.read()).get("answer", "")
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error")
+        except ValueError:
+            msg = None
+        raise RuntimeError("the assistant said: %s" % (msg or "HTTP %d" % e.code))
+    except (urllib.error.URLError, OSError) as e:
+        raise RuntimeError("can't reach the assistant at %s (%s)" % (m.group(1), type(e).__name__))
+
+
 def kitchen_call(app, path, body, timeout):
     """POST to the kitchen bot on the devbox: the Chat page's model server host (ollama-proxy), with its key."""
     c = chat_cfg(app)
@@ -2583,6 +2608,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    "knowledge_present": os.path.exists(os.path.join(d, "chat_knowledge.md")),
                                    "known_issues_file": os.path.join(d, "known_issues.json"),
                                    "known_issues_present": os.path.exists(os.path.join(d, "known_issues.json"))})
+        if path == "/api/assistant/history":
+            return self.send_json({"messages": [{"role": m["role"], "text": m["content"]} for m in app.assist.get(self.chat_key(), [])]})
         if path == "/api/chat/history":
             conv = app.chats.get(self.chat_key())
             if not conv:
@@ -2956,6 +2983,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(out)
         if path == "/api/chat/reset":
             app.chats.pop(self.chat_key(), None)
+            return self.send_json({"ok": True})
+        if path == "/api/assistant":
+            q = str(self.jbody().get("q", "")).strip()[:2000]
+            if not q:
+                raise ValueError("empty message")
+            key = self.chat_key()
+            if key not in app.assist and len(app.assist) > 50:
+                app.assist.clear()
+            conv = app.assist.setdefault(key, [])
+            conv.append({"role": "user", "content": q})
+            try:
+                a = assistant_call(app, conv[-12:])
+            except Exception:
+                conv.pop()
+                raise
+            conv.append({"role": "assistant", "content": a})
+            del conv[:-24]
+            return self.send_json({"answer": a})
+        if path == "/api/assistant/reset":
+            app.assist.pop(self.chat_key(), None)
             return self.send_json({"ok": True})
         if path == "/api/kitchen/have":
             b = self.jbody()

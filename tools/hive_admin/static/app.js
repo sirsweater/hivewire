@@ -1414,10 +1414,15 @@ views.chat = async (el) => {
         <span class="mono">${esc(cfg.known_issues_file)}</span> (${cfg.known_issues_present ? "present" : "not present"}) -
         faults the hive can't see, as JSON <span class="mono">{"5": "pump sticks on"}</span>.</p>
     </details>`;
-  el.innerHTML = `<div class="head"><h1>Chat</h1><div class="muted small">Ask about the swarm in plain words. Changes it proposes wait for your Confirm.</div></div>
+  // "Garden" = the hive bot (reads and can propose changes); "Ask anything" = the general assistant on the devbox (outreach, the website,
+  // anything else; read-only). The choice is remembered on this browser.
+  let mode = "garden"; try { mode = localStorage.getItem("hive.chatmode") || "garden"; } catch (e) {}
+  const any = mode === "any";
+  el.innerHTML = `<div class="head"><h1>Chat</h1><div class="muted small">${any ? "Ask anything: outreach, the website, or any question. Read-only." : "Ask about the swarm in plain words. Changes it proposes wait for your Confirm."}</div></div>
     ${cfg.enabled ? `<div class="card stack">
+      <div class="row" role="group" aria-label="Chat mode"><button type="button" id="mode-garden" class="${any ? "" : "primary"}" aria-pressed="${!any}">Garden</button><button type="button" id="mode-any" class="${any ? "primary" : ""}" aria-pressed="${any}">Ask anything</button></div>
       <div id="chatlog" class="chatlog"></div>
-      <form id="chatform" class="row"><input id="chatq" autocomplete="off" placeholder="e.g. what needs attention?" style="flex:1" maxlength="2000">
+      <form id="chatform" class="row"><input id="chatq" autocomplete="off" placeholder="${any ? "e.g. who replied to outreach this week?" : "e.g. what needs attention?"}" style="flex:1" maxlength="2000">
         <button class="primary" id="chatsend">Send</button><button type="button" id="chatreset" title="Start a new conversation">New chat</button></form>
       <p class="muted small">Answers come from a language model reading the hive: check anything important. It can't
         change firmware, automatic watering or calibration, or broadcast swarm modes.</p></div>` : ""}
@@ -1463,6 +1468,25 @@ views.chat = async (el) => {
       d.innerHTML = `<div class="small muted">Declined - not sent: ${chatText(p.summary)}</div>`; d.className = "msg done";
     };
   };
+  const setMode = (m) => { try { localStorage.setItem("hive.chatmode", m); } catch (e) {} render(); };
+  $("#mode-garden").onclick = () => setMode("garden"); $("#mode-any").onclick = () => setMode("any");
+  if (any) {
+    const h = await api("/api/assistant/history");
+    if (!h.messages.length) add("bot", "Hi - ask me about outreach, the website, the variety research, or anything else. I can read, not change things.");
+    h.messages.forEach((m) => add(m.role === "user" ? "you" : "bot", chatText(m.text)));
+    $("#chatform").onsubmit = async (e) => {
+      e.preventDefault();
+      const q = $("#chatq").value.trim(); if (!q) return;
+      $("#chatq").value = ""; add("you", chatText(q));
+      const wait = add("bot thinking", "Thinking..."); $("#chatsend").disabled = true;
+      try { const r = await api("/api/assistant", { q }); wait.remove(); add("bot", chatText(r.answer)); }
+      catch (err) { wait.remove(); add("bot err", esc(err.message)); }
+      $("#chatsend").disabled = false; $("#chatq").focus();
+    };
+    $("#chatreset").onclick = async () => { await api("/api/assistant/reset", {}); render(); };
+    $("#chatq").focus();
+    return;
+  }
   const hist = await api("/api/chat/history");
   if (!hist.messages.length) add("bot", "Hi - ask me about the hive: readings, problems, history, or a change you want made.");
   hist.messages.forEach((m) => add(m.role === "user" ? "you" : "bot", chatText(m.text)));
