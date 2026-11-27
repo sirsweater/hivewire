@@ -1734,6 +1734,109 @@ async function refresh(rerender = false) {
   } catch (e) { /* login redirect handled in api() */ }
 }
 
+// ---- Mail: webmail with an assistant (2026-11-27) ------------------------------------------------------------------------------
+// The g4rden.com mailbox lives on the devbox (assistant-api mailpage.py, via /api/mail). Opening the inbox downloads new mail first.
+// The assistant drafts and answers questions; nothing is sent until Send is pressed here, and each draft can be sent once.
+const mail = (op, b = {}) => api("/api/mail", Object.assign({ op }, b));
+const MAIL_KIND = { outreach: ["good", "Outreach reply"], bounce: ["bad", "Bounce"], other: ["plain", "Other"] };
+const mailDate = (d) => d && d.length >= 13 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)} ${d.slice(9, 11)}:${d.slice(11, 13)} UTC` : esc(d);
+const mailText = (t) => `<div style="white-space:pre-wrap">${esc(t)}</div>`;
+
+function mailRow(m) {
+  const [cls, label] = MAIL_KIND[m.kind] || MAIL_KIND.other;
+  return `<tr style="cursor:pointer;${m.read ? "" : "font-weight:600"}" data-id="${esc(m.id)}">
+    <td class="small mono">${mailDate(m.date)}</td><td><span class="pill ${cls} small">${label}</span></td>
+    <td>${esc(m.from)}<div class="muted small">to ${esc(m.to)}</div></td>
+    <td>${esc(m.subject)}<div class="muted small">${esc(m.snippet)}</div></td></tr>`;
+}
+
+async function mailInbox(el) {
+  let showArch = false; try { showArch = localStorage.getItem("hive.mailarch") === "1"; } catch (e) {}
+  el.innerHTML = `<div class="head"><h1>Mail</h1><div class="muted small">g4rden.com mail, kept on the devbox. Checking for new mail…</div></div>`;
+  const r = await mail("list", { archived: showArch });
+  const d = r.download || {};
+  const note = (d.problems || []).length ? `<span class="warn-line">${esc(d.problems.join("; "))}</span>`
+    : d.pulled ? `${d.pulled} new downloaded.` : "Up to date.";
+  el.innerHTML = `<div class="head"><h1>Mail</h1><div class="muted small">g4rden.com mail, kept on the devbox (a copy also goes to Gmail). ${note}</div></div>
+    <div class="card stack"><div class="row"><button id="m-refresh">Check for mail</button>
+      <label class="small"><input type="checkbox" id="m-arch" ${showArch ? "checked" : ""}> Show archived</label></div>
+      ${r.messages.length ? `<div class="tablewrap"><table>${r.messages.map(mailRow).join("")}</table></div>` : `<div class="empty">No mail yet.</div>`}</div>`;
+  el.querySelectorAll("tr[data-id]").forEach((tr) => { tr.onclick = () => { location.hash = "#/mail/" + tr.dataset.id; }; });
+  $("#m-refresh").onclick = () => render();
+  $("#m-arch").onchange = (e) => { try { localStorage.setItem("hive.mailarch", e.target.checked ? "1" : "0"); } catch (x) {} render(); };
+}
+
+function mailThread(m) {
+  const earlier = (m.thread || []).filter((t) => t.id !== m.id);
+  if (!earlier.length) return "";
+  return `<details class="card"><summary>Earlier in this conversation (${earlier.length})</summary><div class="chatlog" style="max-height:none">
+    ${earlier.map((t) => `<div class="msg ${t.who === "us" ? "you" : "bot"}"><div class="small">${t.who === "us" ? "You" : "Them"} · ${esc(t.date)}</div>${mailText(t.text)}</div>`).join("")}
+  </div></details>`;
+}
+
+function mailDraftBox(d) {
+  const warn = (d.warnings || []).map((w) => `<div class="warn-line">${esc(w)}</div>`).join("");
+  return `<div class="stack"><div class="muted small">Reply from <b>${esc(d.ours)}</b> to ${esc([d.from].concat(d.cc || []).join(", "))} · ${esc(d.subject)}</div>
+    <textarea id="m-body" rows="10" style="width:100%">${esc(d.body)}</textarea>${warn ? `<div class="warnings">${warn}</div>` : ""}
+    <div class="row"><input id="m-renote" placeholder="Tell it what to change, e.g. shorter, mention the Escondido guide" style="flex:1">
+      <button id="m-redraft">Redraft</button><button class="primary" id="m-send">Send</button></div>
+    <p class="muted small">Edit the text freely. Send goes once, threaded, and is logged.</p></div>`;
+}
+
+function mailWireDraft(d) {
+  $("#m-redraft").onclick = () => mailBusy("#m-draft", async () => {
+    const r = await mail("redraft", { draft: d.id, note: $("#m-renote").value });
+    $("#m-draft").innerHTML = mailDraftBox(r.draft); mailWireDraft(r.draft);
+  });
+  $("#m-send").onclick = async () => {
+    const to = [d.from].concat(d.cc || []).join(", ");
+    if (!confirm(`Send this reply from ${d.ours} to ${to}?`)) return;
+    $("#m-send").disabled = true;
+    try { const r = await mail("send", { draft: d.id, body: $("#m-body").value }); $("#m-draft").innerHTML = `<div class="pill good">Sent from ${esc(r.from)} to ${esc(r.to.join(", "))}</div>`; }
+    catch (e) { $("#m-send").disabled = false; toast("Not sent: " + e.message, 6000); }
+  };
+}
+
+async function mailBusy(sel, fn) {
+  const box = $(sel), before = box.innerHTML;
+  box.innerHTML = `<div class="msg thinking">Working… (the model can take a minute)</div>`;
+  try { await fn(); } catch (e) { box.innerHTML = before; toast(e.message, 6000); }
+}
+
+function mailWireAssist(id) {
+  $("#m-ask").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const q = $("#m-q").value.trim(); if (!q) return;
+    const log = $("#m-answers");
+    log.insertAdjacentHTML("beforeend", `<div class="msg you">${esc(q)}</div><div class="msg thinking" id="m-wait">Thinking…</div>`);
+    $("#m-q").value = "";
+    try { const r = await mail("ask", { id, question: q }); $("#m-wait").outerHTML = `<div class="msg bot">${mailText(r.answer)}</div>`; }
+    catch (e) { $("#m-wait").outerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  };
+}
+
+async function mailMessage(el, id) {
+  const m = await mail("get", { id });
+  el.innerHTML = `<div class="head"><h1>${esc(m.subject || "(no subject)")}</h1><div class="muted small"><a href="#/mail">← Inbox</a></div></div>
+    <div class="card stack"><div class="small">From <b>${esc(m.from)}</b> to ${esc(m.to)}${m.cc ? `, cc ${esc(m.cc)}` : ""} · ${esc(m.date)} UTC</div>
+      ${mailText(m.text)}<div class="row"><button id="m-archive">Archive</button><button id="m-unread">Mark unread</button></div></div>
+    ${mailThread(m)}
+    <div class="card stack"><h2>Reply</h2><div id="m-draft"><div class="row"><input id="m-note" placeholder="Optional note for the draft, e.g. say the guide is live" style="flex:1">
+      <button class="primary" id="m-mkdraft">Draft a reply</button></div></div></div>
+    <div class="card stack"><h2>Ask about this email</h2><div id="m-answers" class="chatlog" style="min-height:0"></div>
+      <form id="m-ask" class="row"><input id="m-q" placeholder="e.g. what guide did we send them? or: translate this" style="flex:1" maxlength="2000"><button>Ask</button></form>
+      <p class="muted small">Answers come from the local model reading this email, the thread and the outreach logs. It can't send anything.</p></div>`;
+  $("#m-mkdraft").onclick = () => mailBusy("#m-draft", async () => {
+    const r = await mail("draft", { id, note: $("#m-note").value });
+    $("#m-draft").innerHTML = mailDraftBox(r.draft); mailWireDraft(r.draft);
+  });
+  $("#m-archive").onclick = async () => { await mail("mark", { id, archived: true }); location.hash = "#/mail"; };
+  $("#m-unread").onclick = async () => { await mail("mark", { id, read: false }); location.hash = "#/mail"; };
+  mailWireAssist(id);
+}
+
+views.mail = async (el, id) => (id ? mailMessage(el, id) : mailInbox(el));
+
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [name, arg] = h.split("/");

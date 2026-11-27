@@ -2207,10 +2207,27 @@ def assistant_call(app, messages):
 
 def kitchen_call(app, path, body, timeout):
     """POST to the kitchen bot on the devbox: the Chat page's model server host (ollama-proxy), with its key."""
+    return devbox_call(app, path, body, timeout, "the kitchen service")
+
+
+# The Mail page: webmail with an assistant, on the devbox (assistant-api mailpage.py, POST /assistant/mail through the same proxy and key).
+# Only these operations pass; "send" is sent only from the page's Send button.
+MAIL_OPS = {"list", "get", "draft", "redraft", "send", "ask", "mark"}
+
+
+def mail_call(app, body):
+    op = str(body.get("op") or "")
+    if op not in MAIL_OPS:
+        raise ValueError("unknown mail action")
+    return devbox_call(app, "/assistant/mail", body, 600 if op in ("draft", "redraft", "ask") else 180, "the mail service")
+
+
+def devbox_call(app, path, body, timeout, what):
+    """POST JSON to a devbox service behind ollama-proxy (the Chat page's model server host), with its key."""
     c = chat_cfg(app)
     m = re.match(r"^(https?://[^/\s]+)", c["url"] or "")
     if not m:
-        raise RuntimeError("set the Chat page's model server first - the Kitchen uses the same machine")
+        raise RuntimeError("set the Chat page's model server first - %s uses the same machine" % what)
     headers = {"Content-Type": "application/json"}
     if c["api_key"]:
         headers["Authorization"] = "Bearer " + c["api_key"]
@@ -2223,9 +2240,9 @@ def kitchen_call(app, path, body, timeout):
             msg = json.loads(e.read()).get("error")
         except ValueError:
             msg = None
-        raise RuntimeError("the kitchen service said: %s" % (msg or "HTTP %d" % e.code))
+        raise RuntimeError("%s said: %s" % (what, msg or "HTTP %d" % e.code))
     except (urllib.error.URLError, OSError) as e:
-        raise RuntimeError("can't reach the kitchen service at %s (%s)" % (m.group(1), type(e).__name__))
+        raise RuntimeError("can't reach %s at %s (%s)" % (what, m.group(1), type(e).__name__))
 
 
 class LocalHive(hive_chat.Hive):
@@ -3001,6 +3018,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conv.append({"role": "assistant", "content": a})
             del conv[:-24]
             return self.send_json({"answer": a})
+        if path == "/api/mail":
+            return self.send_json(mail_call(app, self.jbody()))
         if path == "/api/assistant/reset":
             app.assist.pop(self.chat_key(), None)
             return self.send_json({"ok": True})
