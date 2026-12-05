@@ -1900,13 +1900,27 @@ const metTable = (head, rows, nums = []) => rows && rows.length ? `<div class="t
 function metArrivals(d) {
   const rows = (d.arrivals && d.arrivals.daily) || [];
   const last = rows.length ? rows[rows.length - 1][0] : null;
-  if (!last) return { days: [], series: [], daily: [] };
+  if (!last) return { days: [], series: [], daily: [], crawl: [] };
   const from = dayAdd(last, -59), days = [];
   for (let x = from; x <= last; x = dayAdd(x, 1)) days.push(x);
   const names = [...new Set(rows.map((r) => r[1]))].sort();
   const series = names.map((nm) => ({ name: nm, values: days.map((dy) => rows.filter((r) => r[0] === dy && r[1] === nm).reduce((a, r) => a + r[2], 0)) }));
-  const daily = days.map((dy, i) => [dy, series.reduce((a, s) => a + s.values[i], 0)]);
-  return { days, series, daily };
+  const crawl = new Set((d.arrivals && d.arrivals.crawl_days) || []);
+  const daily = days.map((dy, i) => [dy, crawl.has(dy) ? 0 : series.reduce((a, s) => a + s.values[i], 0)]);   // the card leaves crawl days out
+  return { days, series, daily, crawl: days.filter((dy) => crawl.has(dy)) };
+}
+
+const TRAFFIC_ORDER = ["Unidentified", "AI crawlers", "Search engines", "SEO tools", "Link previews", "Other verified bots"];
+function metTraffic(t) {
+  const rows = (t && t.daily) || [], days = [...new Set(rows.map((r) => r[0]))].sort();
+  const series = TRAFFIC_ORDER.map((nm) => ({ name: nm, values: days.map((dy) => (rows.find((r) => r[0] === dy && r[1] === nm) || [0, 0, 0])[2]) }));
+  return { days, series: series.filter((s) => s.values.some((v) => v)) };
+}
+function botShare(t) {
+  const m = metTraffic(t), dy = m.days.length - 1;
+  if (dy < 0) return null;
+  const tot = m.series.reduce((a, s) => a + s.values[dy], 0), un = (m.series.find((s) => s.name === "Unidentified") || { values: [] }).values[dy] || 0;
+  return { day: m.days[dy], tot, verified: tot - un, un };
 }
 
 views.metrics = async (el) => {
@@ -1918,24 +1932,32 @@ views.metrics = async (el) => {
   const em = d.email || {}, out = d.outreach || {};
   const say = [cg && `Google showed g4rden ${fmtN(cg.now)} times in the latest week of data`, cb && `Bing ${fmtN(cb.now)}`, ca && `${fmtN(ca.now)} tracked arrivals on the site`, cy && `${fmtN(cy.now)} YouTube views`].filter(Boolean).join(", ");
   const errs = d.errors ? `<div class="card warn-line">Some numbers are missing: ${esc(Object.entries(d.errors).map(([k, v]) => k + " (" + v + ")").join("; "))}</div>` : "";
+  const tr = d.traffic || {}, bs = botShare(tr);
+  const crawlNote = arr.crawl.length ? `Crawler days, left out of the arrivals card: ${arr.crawl.map((x) => x.slice(5)).join(", ")}. From Dec 5 the counter also drops plant-page links not opened from a plant page, and crawlers that name themselves.` : "";
   const bounceColor = em.rate == null ? "" : em.rate >= 3 ? "var(--bad)" : em.rate >= 2 ? "var(--warn)" : "var(--good)";
   el.innerHTML = `<div class="head spread"><div><h1>Metrics</h1><div class="muted small">${esc(say || "No data yet")}. Updated ${esc(d.generated || "")}${d.cached ? " (from the last 10 minutes)" : ""}.</div></div><button id="met-fresh">Refresh now</button></div>
     ${errs}
     <div class="grid cols-4">
-      ${statCard("Google search impressions", cg)}${statCard("Bing search impressions", cb)}${statCard("Site arrivals (tracked links)", ca)}${statCard("YouTube views", cy)}
+      ${statCard("Google search impressions", cg)}${statCard("Bing search impressions", cb)}${statCard("Site arrivals (tracked links, crawler days left out)", ca)}${statCard("YouTube views", cy)}
       <div class="card stat"><div class="k">Email bounce rate (7 days)</div><div class="v" style="color:${bounceColor}">${em.rate == null ? "—" : em.rate + "%"}</div><div class="muted small">${fmtN(em.failed)} failed of ${fmtN((em.delivered || 0) + (em.failed || 0))} · keep under 2%</div></div>
       <div class="card stat"><div class="k">Outreach replies</div><div class="v">${fmtN(out.total_replies)}</div><div class="muted small">from ${fmtN(out.total_sent)} first emails since Nov 10</div></div>
+      <div class="card stat"><div class="k">Requests to the site (${esc(bs ? bs.day : "—")})</div><div class="v">${bs ? fmtN(bs.tot) : "—"}</div><div class="muted small">${bs ? `${fmtN(bs.verified)} from known crawlers · ${fmtN(bs.un)} unidentified (mostly automated)` : "no traffic archive yet"}</div></div>
     </div>
     <div class="grid cols-2" style="margin-top:16px">
       <div class="card"><div class="spread"><b>Google search</b><span class="muted small">impressions and clicks by day</span></div><div id="met-g"></div><div class="muted small">Google's November 2026 core update finished Nov 24. Average position (lower is better) is in the table below.</div></div>
       <div class="card"><div class="spread"><b>Bing search</b><span class="muted small">impressions and clicks by day</span></div><div id="met-b"></div></div>
-      <div class="card"><div class="spread"><b>Arrivals by source</b><span class="muted small">last 60 days, tracked links only</span></div><div id="met-a"></div></div>
+      <div class="card"><div class="spread"><b>Arrivals by source</b><span class="muted small">last 60 days, tracked links only</span></div><div id="met-a"></div><div class="muted small">${esc(crawlNote)}</div></div>
       <div class="card"><div class="spread"><b>YouTube</b><span class="muted small">views by day, G4rden channel</span></div><div id="met-y"></div></div>
     </div>
     <div class="grid cols-2" style="margin-top:16px">
       <div class="card"><b>Top Google searches</b> <span class="muted small">${esc((d.google && d.google.window || []).join(" to "))}</span>${metTable(["Search", "Clicks", "Impressions", "Avg position"], d.google && d.google.queries, [1, 2, 3])}</div>
       <div class="card"><b>Top pages in Google</b>${metTable(["Page", "Clicks", "Impressions", "Avg position"], d.google && d.google.pages, [1, 2, 3])}</div>
       <div class="card"><b>YouTube videos</b> <span class="muted small">since they went up</span>${metTable(["Video", "Views", "Likes"], d.youtube && d.youtube.videos, [1, 2])}</div>
+      <div class="card"><div class="spread"><b>Who is visiting</b><span class="muted small">requests by day: crawlers Cloudflare knows, and the rest</span></div><div id="met-t"></div>
+        <div class="muted small">"Unidentified" is everything that doesn't announce itself: people, plus most scrapers. Browser page loads (people, and crawlers that run scripts) are in the table.</div>
+        ${metTable(["Day", "Browser page loads", "Visits"], (tr.page_loads || []).slice(-7).reverse(), [1, 2])}</div>
+      <div class="card"><b>Busiest unidentified networks</b> <span class="muted small">${esc(tr.latest_day || "")}</span>${metTable(["Network", "Requests"], tr.networks, [1])}
+        <div style="margin-top:12px"><b>Who posted to the arrivals counter</b> <span class="muted small">a big number from one network is a crawler</span></div>${metTable(["Network", "Posts"], tr.counter_networks, [1])}</div>
       <div class="card"><b>Outreach and email</b><div id="met-o"></div>${metTable(["Day", "Delivered", "Failed"], (em.daily || []).slice().reverse(), [1, 2])}</div>
     </div>`;
   const gd = g.slice(-60);
@@ -1944,6 +1966,8 @@ views.metrics = async (el) => {
   dayChart($("#met-b"), bd.map((r) => r[0]), [{ name: "Impressions", values: bd.map((r) => r[2]) }, { name: "Clicks", values: bd.map((r) => r[1]) }]);
   dayChart($("#met-a"), arr.days, arr.series, "stack");
   dayChart($("#met-y"), y.map((r) => r[0]), [{ name: "Views", values: y.map((r) => r[1]) }], "stack");
+  const tm = metTraffic(tr);
+  dayChart($("#met-t"), tm.days, tm.series, "stack");
   const od = (out.daily || []);
   dayChart($("#met-o"), od.map((r) => r[0]), [{ name: "First emails", values: od.map((r) => r[1]) }, { name: "Replies", values: od.map((r) => r[2]) }], "stack");
   $("#met-fresh").onclick = async () => { $("#met-fresh").disabled = true; try { await api("/api/metrics", { fresh: true }); } catch (e) { toast(e.message); } views.metrics(el); };
