@@ -1841,7 +1841,7 @@ views.mail = async (el, id) => (id ? mailMessage(el, id) : mailInbox(el));
 // devbox gathers it (assistant-api metricspage.py via /api/metrics): Google Search Console, Bing, YouTube (the daily metrics pull), the
 // site's own arrival counts by source and sign-ups, outreach sends and replies, and email delivery. Cached 10 minutes on devbox.
 const MET_COLORS = ["var(--chart)", "var(--chart-2)", "#7b9e4b", "#b0566b", "#6f5ba8", "#2e8c8c", "#9a7b55", "#888"];
-const fmtN = (n) => (n == null ? "—" : Number(n).toLocaleString());
+const fmtN = (n) => (n == null ? "—" : isNaN(Number(n)) ? String(n) : Number(n).toLocaleString());   // "—" (unknown) passes through
 const sumBy = (rows, i, from, to) => rows.filter((r) => r[0] >= from && r[0] <= to).reduce((a, r) => a + (Number(r[i]) || 0), 0);
 const dayAdd = (d, k) => { const t = new Date(d + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() + k); return t.toISOString().slice(0, 10); };
 
@@ -1923,6 +1923,49 @@ function botShare(t) {
   return { day: m.days[dy], tot, verified: tot - un, un };
 }
 
+// ---- cross-checks (devbox metricscross.py): numbers from different sources side by side ----
+const CORE_GROUPS = ["City guides", "Month pages kept", "Month pages pruned", "Comparisons kept", "Comparisons pruned", "Plant pages", "Pest pages", "Other"];
+const pctChange = (a, b) => (a ? `${b >= a ? "+" : ""}${Math.round(((b - a) / a) * 100)}%` : "—");
+const dash = (v) => (v == null ? "—" : v);
+
+function peopleWeek(x) {
+  const rows = ((x && x.people) || []).filter((r) => r[1] != null).slice(-7);
+  return rows.length ? { n: rows.reduce((a, r) => a + r[1], 0), days: rows.length, end: rows[rows.length - 1][0] } : null;
+}
+
+function crossHtml(x) {
+  if (!x) return "";
+  const yt = x.youtube || {}, core = x.core || {}, out = x.outreach || {};
+  const people = (x.people || []).slice(-10).reverse().map((r) => [r[0], dash(r[1]), dash(r[2]), r[3], r[4]]);
+  const search = (x.search || []).map((r) => [r[0], r[1], r[2], r[3], dash(r[4])]);
+  return `<h2 style="margin:24px 0 6px">Cross-checks</h2><div class="muted small">The same days and pages seen from different sources.</div>
+    <div class="grid cols-2" style="margin-top:10px">
+      <div class="card"><div class="spread"><b>Real people per day (estimate)</b><span class="muted small">planner use, not crawlers</span></div><div id="met-p"></div>
+        <div class="muted small">"People" = planner location lookups from home and mobile networks (hosting, proxies, crawler companies and any network with over 15 in a day left out). Saved from Nov 28. Browser visits still include crawlers that run scripts.</div>
+        ${metTable(["Day", "People (est.)", "Browser visits", "Setups finished", "Sign-ups"], people, [1, 2, 3, 4])}</div>
+      <div class="card" style="grid-column:1/-1"><b>From search to the planner</b> <span class="muted small">top pages in Google since ${esc(x.search_window || "")}</span>
+        ${metTable(["Page", "Impressions", "Clicks", "Browser loads", "Planner opens"], search, [1, 2, 3, 4])}
+        <div class="muted small">Planner opens = people who pressed that page's planner button (crawler days left out). Plant pages count from ${esc(x.plant_opens_from || "")}, once the counter fix is live; pest and country pages have no button.</div></div>
+      <div class="card" style="grid-column:1/-1"><b>Outreach results by region</b>${metTable(["Region", "Emailed", "Replied", "Link clicks", "Sign-ups"], out.by_region, [1, 2, 3, 4])}
+        <div style="margin-top:12px"><b>People who replied, clicked or signed up</b></div>${metTable(["Who", "Country", "Replies", "Clicks", "Sign-ups"], out.people, [2, 3, 4])}</div>
+      <div class="card"><b>YouTube to the site</b> <span class="muted small">arrivals from each video's link since ${esc(yt.since || "")}</span>
+        ${metTable(["Video", "Views", "Arrivals", "Per 100 views"], (yt.videos || []).map((r) => [r[0], r[1], r[2], dash(r[3])]), [1, 2, 3])}
+        <div class="muted small">The channel link brought ${fmtN(yt.channel_link)}. Nov 30 - Dec 1 are left out: those were YouTube's link scanner and our own tests.</div></div>
+      <div class="card" style="grid-column:1/-1"><div class="spread"><b>Google impressions by kind of page, per full week</b><span class="muted small">core update finished ${esc(core.update_done || "")} · thin pages taken out of search ${esc(core.pruned || "")}</span></div><div id="met-c"></div>
+        ${metTable(["Pages", `Per day ${(core.before || []).join(" to ")}`, `Per day ${(core.after || []).join(" to ")}`, "Change"], (core.table || []).map((r) => [r[0], r[1], r[2], pctChange(r[1], r[2])]), [1, 2])}
+        <div class="muted small">"Pruned" pages were set to noindex on Nov 30; Google drops them over a few weeks, so their impressions fading is expected. The kept pages and guides are the ones to watch.</div></div>
+    </div>`;
+}
+
+function crossCharts(x) {
+  if (!x) return;
+  const p = (x.people || []).filter((r) => r[1] != null);
+  dayChart($("#met-p"), p.map((r) => r[0]), [{ name: "People (est.)", values: p.map((r) => r[1]) }, { name: "Setups finished", values: p.map((r) => r[3]) }, { name: "Sign-ups", values: p.map((r) => r[4]) }]);
+  const w = (x.core && x.core.weekly) || [], weeks = [...new Set(w.map((r) => r[0]))].sort();
+  const series = CORE_GROUPS.map((g) => ({ name: g, values: weeks.map((wk) => (w.find((r) => r[0] === wk && r[1] === g) || [0, 0, 0])[2]) })).filter((s) => s.values.some((v) => v));
+  dayChart($("#met-c"), weeks, series, "stack");
+}
+
 views.metrics = async (el) => {
   el.innerHTML = `<div class="head"><h1>Metrics</h1><div class="muted small">Gathering the numbers from devbox…</div></div>`;
   let d;
@@ -1932,7 +1975,7 @@ views.metrics = async (el) => {
   const em = d.email || {}, out = d.outreach || {};
   const say = [cg && `Google showed g4rden ${fmtN(cg.now)} times in the latest week of data`, cb && `Bing ${fmtN(cb.now)}`, ca && `${fmtN(ca.now)} tracked arrivals on the site`, cy && `${fmtN(cy.now)} YouTube views`].filter(Boolean).join(", ");
   const errs = d.errors ? `<div class="card warn-line">Some numbers are missing: ${esc(Object.entries(d.errors).map(([k, v]) => k + " (" + v + ")").join("; "))}</div>` : "";
-  const tr = d.traffic || {}, bs = botShare(tr);
+  const tr = d.traffic || {}, bs = botShare(tr), pw = peopleWeek(d.cross);
   const crawlNote = arr.crawl.length ? `Crawler days, left out of the arrivals card: ${arr.crawl.map((x) => x.slice(5)).join(", ")}. From Dec 5 the counter also drops plant-page links not opened from a plant page, and crawlers that name themselves.` : "";
   const bounceColor = em.rate == null ? "" : em.rate >= 3 ? "var(--bad)" : em.rate >= 2 ? "var(--warn)" : "var(--good)";
   el.innerHTML = `<div class="head spread"><div><h1>Metrics</h1><div class="muted small">${esc(say || "No data yet")}. Updated ${esc(d.generated || "")}${d.cached ? " (from the last 10 minutes)" : ""}.</div></div><button id="met-fresh">Refresh now</button></div>
@@ -1941,6 +1984,7 @@ views.metrics = async (el) => {
       ${statCard("Google search impressions", cg)}${statCard("Bing search impressions", cb)}${statCard("Site arrivals (tracked links, crawler days left out)", ca)}${statCard("YouTube views", cy)}
       <div class="card stat"><div class="k">Email bounce rate (7 days)</div><div class="v" style="color:${bounceColor}">${em.rate == null ? "—" : em.rate + "%"}</div><div class="muted small">${fmtN(em.failed)} failed of ${fmtN((em.delivered || 0) + (em.failed || 0))} · keep under 2%</div></div>
       <div class="card stat"><div class="k">Outreach replies</div><div class="v">${fmtN(out.total_replies)}</div><div class="muted small">from ${fmtN(out.total_sent)} first emails since Nov 10</div></div>
+      <div class="card stat"><div class="k">Real people using the planner (estimate)</div><div class="v">${pw ? fmtN(pw.n) : "—"}</div><div class="muted small">${pw ? `last ${pw.days} days to ${esc(pw.end)} · see Cross-checks` : "not saved yet"}</div></div>
       <div class="card stat"><div class="k">Requests to the site (${esc(bs ? bs.day : "—")})</div><div class="v">${bs ? fmtN(bs.tot) : "—"}</div><div class="muted small">${bs ? `${fmtN(bs.verified)} from known crawlers · ${fmtN(bs.un)} unidentified (mostly automated)` : "no traffic archive yet"}</div></div>
     </div>
     <div class="grid cols-2" style="margin-top:16px">
@@ -1959,13 +2003,15 @@ views.metrics = async (el) => {
       <div class="card"><b>Busiest unidentified networks</b> <span class="muted small">${esc(tr.latest_day || "")}</span>${metTable(["Network", "Requests"], tr.networks, [1])}
         <div style="margin-top:12px"><b>Who posted to the arrivals counter</b> <span class="muted small">a big number from one network is a crawler</span></div>${metTable(["Network", "Posts"], tr.counter_networks, [1])}</div>
       <div class="card"><b>Outreach and email</b><div id="met-o"></div>${metTable(["Day", "Delivered", "Failed"], (em.daily || []).slice().reverse(), [1, 2])}</div>
-    </div>`;
+    </div>
+    ${crossHtml(d.cross)}`;
   const gd = g.slice(-60);
   dayChart($("#met-g"), gd.map((r) => r[0]), [{ name: "Impressions", values: gd.map((r) => r[2]) }, { name: "Clicks", values: gd.map((r) => r[1]) }]);
   const bd = b.slice(-90);
   dayChart($("#met-b"), bd.map((r) => r[0]), [{ name: "Impressions", values: bd.map((r) => r[2]) }, { name: "Clicks", values: bd.map((r) => r[1]) }]);
   dayChart($("#met-a"), arr.days, arr.series, "stack");
   dayChart($("#met-y"), y.map((r) => r[0]), [{ name: "Views", values: y.map((r) => r[1]) }], "stack");
+  crossCharts(d.cross);
   const tm = metTraffic(tr);
   dayChart($("#met-t"), tm.days, tm.series, "stack");
   const od = (out.daily || []);
