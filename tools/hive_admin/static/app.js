@@ -1837,6 +1837,119 @@ async function mailMessage(el, id) {
 
 views.mail = async (el, id) => (id ? mailMessage(el, id) : mailInbox(el));
 
+// ---- Metrics: everything about g4rden.com in one place (2026-12-05) -----------------------------------------------------------------
+// devbox gathers it (assistant-api metricspage.py via /api/metrics): Google Search Console, Bing, YouTube (the daily metrics pull), the
+// site's own arrival counts by source and sign-ups, outreach sends and replies, and email delivery. Cached 10 minutes on devbox.
+const MET_COLORS = ["var(--chart)", "var(--chart-2)", "#7b9e4b", "#b0566b", "#6f5ba8", "#2e8c8c", "#9a7b55", "#888"];
+const fmtN = (n) => (n == null ? "—" : Number(n).toLocaleString());
+const sumBy = (rows, i, from, to) => rows.filter((r) => r[0] >= from && r[0] <= to).reduce((a, r) => a + (Number(r[i]) || 0), 0);
+const dayAdd = (d, k) => { const t = new Date(d + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() + k); return t.toISOString().slice(0, 10); };
+
+// last 7 days of a daily series against the 7 before, ending on its own newest day (each source lags differently)
+function weekCompare(rows, i) {
+  if (!rows || !rows.length) return null;
+  const end = rows[rows.length - 1][0], start = dayAdd(end, -6);
+  const now = sumBy(rows, i, start, end), prev = sumBy(rows, i, dayAdd(start, -7), dayAdd(start, -1));
+  return { now, prev, end, change: prev ? (now - prev) / prev : null };
+}
+
+function statCard(label, cmp, opts = {}) {
+  if (!cmp) return `<div class="card stat"><div class="k">${esc(label)}</div><div class="v">—</div><div class="muted small">no data yet</div></div>`;
+  const pct = cmp.change == null ? "" : `${cmp.change >= 0 ? "+" : ""}${Math.round(cmp.change * 100)}%`;
+  const good = cmp.change == null ? "" : (cmp.change >= 0) === !opts.lowerIsBetter ? "var(--good)" : "var(--bad)";
+  return `<div class="card stat"><div class="k">${esc(label)}</div><div class="v">${fmtN(cmp.now)}</div>
+    <div class="small"><span style="color:${good};font-weight:600">${pct}</span> <span class="muted">vs the week before · 7 days to ${esc(cmp.end)}</span></div></div>`;
+}
+
+// a daily chart: one or more series as lines, or stacked bars; days on x. series: [{name, values}], values aligned to days
+function dayChart(host, days, series, kind = "line") {
+  if (!days.length) { host.innerHTML = `<div class="empty">No data yet.</div>`; return; }
+  const W = 640, H = 220, L = 46, R = 10, T = 10, B = 24, n = days.length;
+  const tot = days.map((_, i) => series.reduce((a, s) => a + (Number(s.values[i]) || 0), 0));
+  const hi = Math.max(1, ...(kind === "stack" ? tot : series.flatMap((s) => s.values.map(Number).filter((v) => !isNaN(v)))));
+  const X = (i) => L + (n === 1 ? 0 : (i * (W - L - R)) / (n - 1)), bw = Math.max(1, (W - L - R) / n - 1), Y = (v) => H - B - (v / hi) * (H - T - B);
+  let g = "";
+  for (let k = 0; k <= 4; k++) { const v = (hi * k) / 4, y = Y(v); g += `<line class="grid-line" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text x="${L - 6}" y="${y + 4}" text-anchor="end">${fmtN(Math.round(v))}</text>`; }
+  [0, Math.floor(n / 2), n - 1].forEach((i, j) => { g += `<text x="${X(i)}" y="${H - 6}" text-anchor="${["start", "middle", "end"][j]}">${esc(days[i].slice(5))}</text>`; });
+  let marks = "";
+  if (kind === "stack") {
+    days.forEach((_, i) => { let base = 0; series.forEach((s, k) => { const v = Number(s.values[i]) || 0; if (!v) return;
+      const y0 = Y(base), y1 = Y(base + v); base += v;
+      marks += `<rect x="${X(i) - bw / 2}" y="${y1}" width="${bw}" height="${Math.max(0.5, y0 - y1)}" style="fill:${MET_COLORS[k % MET_COLORS.length]}"/>`; }); });
+  } else {
+    series.forEach((s, k) => { const pts = s.values.map((v, i) => (v == null ? null : `${X(i)},${Y(Number(v))}`)).filter(Boolean);
+      marks += `<polyline points="${pts.join(" ")}" style="fill:none;stroke:${MET_COLORS[k % MET_COLORS.length]};stroke-width:2" vector-effect="non-scaling-stroke"/>`; });
+  }
+  const legend = series.length > 1 ? `<div class="row small" style="gap:12px;margin-top:6px">${series.map((s, k) =>
+    `<span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${MET_COLORS[k % MET_COLORS.length]}"></span> ${esc(s.name)}</span>`).join("")}</div>` : "";
+  host.innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(series.map((s) => s.name).join(", "))} by day">${g}${marks}<line class="cursor" y1="${T}" y2="${H - B}" x1="-10" x2="-10"/></svg>${legend}<div class="chart-tip">Point at a day</div>`;
+  const svg = $("svg", host), cur = $(".cursor", host), tip = $(".chart-tip", host);
+  svg.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * W;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((x - L) / (W - L - R)) * (n - 1))));
+    cur.setAttribute("x1", X(i)); cur.setAttribute("x2", X(i));
+    tip.textContent = `${days[i]}: ` + series.map((s) => `${s.name} ${fmtN(s.values[i])}`).join(" · ") + (kind === "stack" ? ` · total ${fmtN(tot[i])}` : "");
+  });
+  svg.addEventListener("mouseleave", () => { cur.setAttribute("x1", -10); cur.setAttribute("x2", -10); tip.textContent = "Point at a day"; });
+}
+
+const metTable = (head, rows, nums = []) => rows && rows.length ? `<div class="tablewrap"><table><tr>${head.map((h, i) =>
+  `<th class="${nums.includes(i) ? "num" : ""}">${esc(h)}</th>`).join("")}</tr>${rows.map((r) => `<tr>${r.map((v, i) =>
+  `<td class="${nums.includes(i) ? "num" : ""}">${nums.includes(i) ? fmtN(v) : esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>` : `<div class="empty">No data yet.</div>`;
+
+function metArrivals(d) {
+  const rows = (d.arrivals && d.arrivals.daily) || [];
+  const last = rows.length ? rows[rows.length - 1][0] : null;
+  if (!last) return { days: [], series: [], daily: [] };
+  const from = dayAdd(last, -59), days = [];
+  for (let x = from; x <= last; x = dayAdd(x, 1)) days.push(x);
+  const names = [...new Set(rows.map((r) => r[1]))].sort();
+  const series = names.map((nm) => ({ name: nm, values: days.map((dy) => rows.filter((r) => r[0] === dy && r[1] === nm).reduce((a, r) => a + r[2], 0)) }));
+  const daily = days.map((dy, i) => [dy, series.reduce((a, s) => a + s.values[i], 0)]);
+  return { days, series, daily };
+}
+
+views.metrics = async (el) => {
+  el.innerHTML = `<div class="head"><h1>Metrics</h1><div class="muted small">Gathering the numbers from devbox…</div></div>`;
+  let d;
+  try { d = await api("/api/metrics", {}); } catch (e) { el.innerHTML = `<div class="head"><h1>Metrics</h1></div><div class="card">Couldn't get the numbers: ${esc(e.message)}</div>`; return; }
+  const g = (d.google && d.google.daily) || [], b = (d.bing && d.bing.daily) || [], y = (d.youtube && d.youtube.daily) || [];
+  const arr = metArrivals(d), cg = weekCompare(g, 2), cb = weekCompare(b, 2), cy = weekCompare(y, 1), ca = weekCompare(arr.daily, 1);
+  const em = d.email || {}, out = d.outreach || {};
+  const say = [cg && `Google showed g4rden ${fmtN(cg.now)} times in the latest week of data`, cb && `Bing ${fmtN(cb.now)}`, ca && `${fmtN(ca.now)} tracked arrivals on the site`, cy && `${fmtN(cy.now)} YouTube views`].filter(Boolean).join(", ");
+  const errs = d.errors ? `<div class="card warn-line">Some numbers are missing: ${esc(Object.entries(d.errors).map(([k, v]) => k + " (" + v + ")").join("; "))}</div>` : "";
+  const bounceColor = em.rate == null ? "" : em.rate >= 3 ? "var(--bad)" : em.rate >= 2 ? "var(--warn)" : "var(--good)";
+  el.innerHTML = `<div class="head spread"><div><h1>Metrics</h1><div class="muted small">${esc(say || "No data yet")}. Updated ${esc(d.generated || "")}${d.cached ? " (from the last 10 minutes)" : ""}.</div></div><button id="met-fresh">Refresh now</button></div>
+    ${errs}
+    <div class="grid cols-4">
+      ${statCard("Google search impressions", cg)}${statCard("Bing search impressions", cb)}${statCard("Site arrivals (tracked links)", ca)}${statCard("YouTube views", cy)}
+      <div class="card stat"><div class="k">Email bounce rate (7 days)</div><div class="v" style="color:${bounceColor}">${em.rate == null ? "—" : em.rate + "%"}</div><div class="muted small">${fmtN(em.failed)} failed of ${fmtN((em.delivered || 0) + (em.failed || 0))} · keep under 2%</div></div>
+      <div class="card stat"><div class="k">Outreach replies</div><div class="v">${fmtN(out.total_replies)}</div><div class="muted small">from ${fmtN(out.total_sent)} first emails since Nov 10</div></div>
+    </div>
+    <div class="grid cols-2" style="margin-top:16px">
+      <div class="card"><div class="spread"><b>Google search</b><span class="muted small">impressions and clicks by day</span></div><div id="met-g"></div><div class="muted small">Google's November 2026 core update finished Nov 24. Average position (lower is better) is in the table below.</div></div>
+      <div class="card"><div class="spread"><b>Bing search</b><span class="muted small">impressions and clicks by day</span></div><div id="met-b"></div></div>
+      <div class="card"><div class="spread"><b>Arrivals by source</b><span class="muted small">last 60 days, tracked links only</span></div><div id="met-a"></div></div>
+      <div class="card"><div class="spread"><b>YouTube</b><span class="muted small">views by day, G4rden channel</span></div><div id="met-y"></div></div>
+    </div>
+    <div class="grid cols-2" style="margin-top:16px">
+      <div class="card"><b>Top Google searches</b> <span class="muted small">${esc((d.google && d.google.window || []).join(" to "))}</span>${metTable(["Search", "Clicks", "Impressions", "Avg position"], d.google && d.google.queries, [1, 2, 3])}</div>
+      <div class="card"><b>Top pages in Google</b>${metTable(["Page", "Clicks", "Impressions", "Avg position"], d.google && d.google.pages, [1, 2, 3])}</div>
+      <div class="card"><b>YouTube videos</b> <span class="muted small">since they went up</span>${metTable(["Video", "Views", "Likes"], d.youtube && d.youtube.videos, [1, 2])}</div>
+      <div class="card"><b>Outreach and email</b><div id="met-o"></div>${metTable(["Day", "Delivered", "Failed"], (em.daily || []).slice().reverse(), [1, 2])}</div>
+    </div>`;
+  const gd = g.slice(-60);
+  dayChart($("#met-g"), gd.map((r) => r[0]), [{ name: "Impressions", values: gd.map((r) => r[2]) }, { name: "Clicks", values: gd.map((r) => r[1]) }]);
+  const bd = b.slice(-90);
+  dayChart($("#met-b"), bd.map((r) => r[0]), [{ name: "Impressions", values: bd.map((r) => r[2]) }, { name: "Clicks", values: bd.map((r) => r[1]) }]);
+  dayChart($("#met-a"), arr.days, arr.series, "stack");
+  dayChart($("#met-y"), y.map((r) => r[0]), [{ name: "Views", values: y.map((r) => r[1]) }], "stack");
+  const od = (out.daily || []);
+  dayChart($("#met-o"), od.map((r) => r[0]), [{ name: "First emails", values: od.map((r) => r[1]) }, { name: "Replies", values: od.map((r) => r[2]) }], "stack");
+  $("#met-fresh").onclick = async () => { $("#met-fresh").disabled = true; try { await api("/api/metrics", { fresh: true }); } catch (e) { toast(e.message); } views.metrics(el); };
+};
+
+
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [name, arg] = h.split("/");

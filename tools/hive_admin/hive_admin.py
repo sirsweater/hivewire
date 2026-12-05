@@ -3020,6 +3020,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json({"answer": a})
         if path == "/api/mail":
             return self.send_json(mail_call(app, self.jbody()))
+        if path == "/api/metrics":   # the Metrics page: devbox gathers search, YouTube, Bing, arrivals, outreach, email (assistant-api metricspage.py)
+            return self.send_json(devbox_call(app, "/assistant/metrics", {"fresh": bool(self.jbody().get("fresh"))}, 180, "the metrics service"))
         if path == "/api/assistant/reset":
             app.assist.pop(self.chat_key(), None)
             return self.send_json({"ok": True})
