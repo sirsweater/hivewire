@@ -1966,6 +1966,58 @@ function crossCharts(x) {
   dayChart($("#met-c"), weeks, series, "stack");
 }
 
+// ---- Health: devbox checks itself hourly (devbox-health) and the site's Ship button (g4rden-ship), via /api/ops ----
+const HEALTH_GROUPS = ["site", "hive", "services", "backup", "disk", "deploy", "health", "jobs"];   // jobs last: the long list gets its own row
+
+function healthHtml(h) {
+  if (!h || h.error) return `<div class="card">${esc((h && h.error) || "No report yet.")}</div>`;
+  const bad = h.checks.filter((c) => !c.ok);
+  const head = bad.length ? `<div class="card" style="border-left:4px solid var(--bad)"><b>${bad.length} problem(s)</b>${metTable(["Check", "What's wrong", "RUNBOOK section"],
+    bad.map((c) => [c.name, c.detail, c.runbook]))}</div>` : `<div class="card" style="border-left:4px solid var(--good)"><b>Everything is working.</b> <span class="muted small">${h.checks.length} checks</span></div>`;
+  const groups = HEALTH_GROUPS.filter((g) => h.checks.some((c) => c.group === g)).map((g) => `<div class="card"${g === "jobs" ? ' style="grid-column:1/-1"' : ""}><b>${esc(g[0].toUpperCase() + g.slice(1))}</b>
+    ${metTable(["", "Check", "Detail"], h.checks.filter((c) => c.group === g).map((c) => [c.ok ? "✓" : "✗", c.name, c.detail]))}</div>`).join("");
+  return head + `<div class="grid cols-2" style="margin-top:12px">${groups}</div>`;
+}
+
+function shipHtml() {
+  return `<div class="card" style="margin-top:16px"><b>Put the site's changes live</b>
+    <div class="muted small">The same as typing <code>g4rden-ship</code> on devbox: copies the committed changes into the deploy copy, runs every check (about an hour) and deploys only if all pass, then pushes to GitHub. Undo a bad deploy on devbox with <code>g4rden-undo</code>.</div>
+    <div class="row" style="gap:8px;margin-top:8px"><button id="ship-plan">Check what would go live</button><button id="ship-go" disabled>Ship it</button><button id="ship-log">Show the deploy log</button></div>
+    <pre id="ship-out" class="small" style="white-space:pre-wrap;max-height:360px;overflow:auto;margin-top:8px"></pre></div>`;
+}
+
+async function shipPoll(out) {
+  const s = await api("/api/ops", { action: "ship-status" });
+  out.textContent = (s.running ? "Running…\n\n" : "Not running.\n\n") + (s.log || []).join("\n");
+  if (s.running) setTimeout(() => { if (document.body.contains(out)) shipPoll(out).catch(() => {}); }, 15000);
+}
+
+function shipWire() {
+  const out = $("#ship-out"), go = $("#ship-go");
+  $("#ship-plan").onclick = async () => {
+    out.textContent = "Checking…"; go.disabled = true;
+    try { const p = await api("/api/ops", { action: "ship-plan" }); out.textContent = p.output || p.error || ""; go.disabled = !p.ok || /: 0 file\(s\) to copy/.test(p.output || ""); }   // nothing new to put live: no button
+    catch (e) { out.textContent = e.message; }
+  };
+  go.onclick = async () => {
+    if (!confirm("Run the full suite and put the changes live? It takes about an hour; it deploys only if every check passes.")) return;
+    go.disabled = true;
+    try { const r = await api("/api/ops", { action: "ship" }); out.textContent = r.started ? "Started." : "Not started: " + (r.error || "") + "\n\n" + (r.output || ""); if (r.started) shipPoll(out); }
+    catch (e) { out.textContent = e.message; }
+  };
+  $("#ship-log").onclick = () => shipPoll(out).catch((e) => { out.textContent = e.message; });
+}
+
+views.health = async (el, fresh = false) => {
+  el.innerHTML = `<div class="head"><h1>Health</h1><div class="muted small">${fresh ? "Running every check now…" : "Reading devbox's latest check…"}</div></div>`;
+  let h;
+  try { h = await api("/api/ops", { action: "health", fresh }); } catch (e) { el.innerHTML = `<div class="head"><h1>Health</h1></div><div class="card">Couldn't reach devbox: ${esc(e.message)}</div>`; return; }
+  el.innerHTML = `<div class="head spread"><div><h1>Health</h1><div class="muted small">devbox checks itself every hour and emails hello@g4rden.com when something is wrong. Checked ${esc(h.checked || "")}.</div></div><button id="health-fresh">Check now</button></div>
+    ${healthHtml(h)}${shipHtml()}`;
+  $("#health-fresh").onclick = () => views.health(el, true);
+  shipWire();
+};
+
 views.metrics = async (el) => {
   el.innerHTML = `<div class="head"><h1>Metrics</h1><div class="muted small">Gathering the numbers from devbox…</div></div>`;
   let d;

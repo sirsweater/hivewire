@@ -3020,6 +3020,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json({"answer": a})
         if path == "/api/mail":
             return self.send_json(mail_call(app, self.jbody()))
+        if path == "/api/ops":   # the Health tab: devbox's own checks and the site's Ship button (assistant-api opspage.py)
+            b = self.jbody()
+            action = b.get("action") if b.get("action") in ("health", "ship-plan", "ship", "ship-status") else "health"
+            return self.send_json(devbox_call(app, "/assistant/ops", {"action": action, "fresh": bool(b.get("fresh"))}, 360, "the devbox ops service"))
         if path == "/api/metrics":   # the Metrics page: devbox gathers search, YouTube, Bing, arrivals, outreach, email (assistant-api metricspage.py)
             return self.send_json(devbox_call(app, "/assistant/metrics", {"fresh": bool(self.jbody().get("fresh"))}, 180, "the metrics service"))
         if path == "/api/assistant/reset":
