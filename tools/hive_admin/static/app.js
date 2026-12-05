@@ -1957,6 +1957,31 @@ function crossHtml(x) {
     </div>`;
 }
 
+// ---- YouTube: what's working (devbox yt_trends.py, weekly) ----
+const YT_SOURCES = { YT_SEARCH: "YouTube search", SHORTS: "Shorts feed", RELATED_VIDEO: "Suggested next to other videos", EXT_URL: "Links outside YouTube",
+  YT_OTHER_PAGE: "Other YouTube pages", NO_LINK_OTHER: "Direct or unknown", SUBSCRIBER: "Subscribers' feeds", YT_CHANNEL: "Our channel page", PLAYLIST: "Playlists" };
+
+function ytTrendsHtml(t) {
+  if (!t) return "";
+  if (t.error) return `<h2 style="margin:24px 0 6px">YouTube: what's working</h2><div class="card">${esc(t.error)}</div>`;
+  const o = t.own || {};
+  const ours = (o.videos || []).map((v) => [v.title, v.views, `${v.avg_pct}%`, v.subs]);
+  const src = (o.sources || []).map((r) => [YT_SOURCES[r[0]] || r[0], r[1]]);
+  const terms = (o.search_terms || []).map((r) => [r[0], r[1]]);
+  const chances = (t.topics || []).map((x) => [x.topic, Math.round(x.small_median_per_day), `${x.small_videos} of ${x.videos}`, `${Math.round(x.shorts_share * 100)}%`, x.feature || "—", x.idea || "No planner feature answers this"]);
+  const examples = (t.topics || []).slice(0, 4).flatMap((x) => (x.examples || []).map((e) => [x.topic, e.title, e.channel, e.subs, Math.round(e.per_day)]));
+  return `<h2 style="margin:24px 0 6px">YouTube: what's working</h2><div class="muted small">Report of ${esc(t.day || "")}: our channel over 90 days, and gardening videos uploaded in the last 30 days.</div>
+    <div class="grid cols-2" style="margin-top:10px">
+      <div class="card"><b>Our videos</b>${metTable(["Video", "Views", "Watched", "New subs"], ours, [1, 3])}
+        <div class="muted small">"Watched" = how much of the video people see on average. Higher keeps YouTube showing it.</div></div>
+      <div class="card"><b>How viewers found us</b>${metTable(["From", "Views"], src, [1])}
+        <div style="margin-top:10px"><b>Searches that found us</b></div>${metTable(["Search", "Views"], terms, [1])}</div>
+      <div class="card" style="grid-column:1/-1"><b>Best chances now</b> <span class="muted small">searches where channels under 10,000 subscribers get many views a day</span>
+        ${metTable(["Search", "Small-channel views/day", "Small videos", "Shorts", "Planner feature", "Video idea"], chances, [1])}</div>
+      <div class="card" style="grid-column:1/-1"><b>Small channels doing well</b>${metTable(["Search", "Video", "Channel", "Subscribers", "Views/day"], examples, [3, 4])}</div>
+    </div>`;
+}
+
 function crossCharts(x) {
   if (!x) return;
   const p = (x.people || []).filter((r) => r[1] != null);
@@ -2056,7 +2081,7 @@ views.metrics = async (el) => {
         <div style="margin-top:12px"><b>Who posted to the arrivals counter</b> <span class="muted small">a big number from one network is a crawler</span></div>${metTable(["Network", "Posts"], tr.counter_networks, [1])}</div>
       <div class="card"><b>Outreach and email</b><div id="met-o"></div>${metTable(["Day", "Delivered", "Failed"], (em.daily || []).slice().reverse(), [1, 2])}</div>
     </div>
-    ${crossHtml(d.cross)}`;
+    ${crossHtml(d.cross)}${ytTrendsHtml(d.yt_trends)}`;
   const gd = g.slice(-60);
   dayChart($("#met-g"), gd.map((r) => r[0]), [{ name: "Impressions", values: gd.map((r) => r[2]) }, { name: "Clicks", values: gd.map((r) => r[1]) }]);
   const bd = b.slice(-90);
